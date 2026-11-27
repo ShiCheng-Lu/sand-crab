@@ -1,3 +1,7 @@
+use std::net::SocketAddr;
+use std::option;
+use std::ptr::null;
+
 use regex::Regex;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncWriteExt;
@@ -5,13 +9,85 @@ use tokio::io::BufReader;
 use tokio::net::tcp::OwnedReadHalf;
 use tokio::net::tcp::OwnedWriteHalf;
 
-struct MailTransaction {
-    line: String,
+pub struct SessionContext {
+    pub line: String,
     reader: BufReader<OwnedReadHalf>,
     writer: OwnedWriteHalf,
+    address: SocketAddr,
+    transaction: Option<MailTransaction>,
 }
 
-pub fn ehlo(line: &mut String, reader: &mut BufReader<OwnedReadHalf>, writer: &mut OwnedWriteHalf) {
+impl SessionContext {
+    // Add `pub` to expose the constructor outside the current module
+    pub fn new(addr: SocketAddr, reader: OwnedReadHalf, writer: OwnedWriteHalf) -> Self {
+        Self {
+            line: String::new(),
+            reader: BufReader::new(reader),
+            writer: writer,
+            address: addr,
+            transaction: None,
+        }
+    }
+}
+
+pub async fn read_line(context: &mut SessionContext) -> bool {
+    return match context.reader.read_line(&mut context.line).await {
+        Ok(0) => {
+            println!("Connection ended");
+            true
+        }
+        Ok(_) => false,
+        Err(e) => {
+            eprintln!("Read error from {}, {}", context.address, e);
+            true
+        }
+    };
+}
+
+pub async fn handle_command(context: &mut SessionContext) {
+    if context.line.starts_with("EHLO") {
+        ehlo(context);
+    } else if context.line.starts_with("MAIL") {
+        mail(context);
+    } else if context.line.starts_with("RCPT") {
+        rcpt(context);
+    } else if context.line.starts_with("DATA") {
+        data(context).await;
+    } else if context.line.starts_with("QUIT") {
+        quit(context);
+    } else {
+        // unknown command
+        let response = b"250 OK\r\n";
+        match context.writer.write_all(response).await {
+            Ok(_) => (),
+            Err(e) => {
+                eprintln!("Error responding to DATA, {}", e);
+            }
+        };
+    }
+
+    context.line.clear();
+}
+
+struct MailTransaction {
+    sender: String,
+    recipient: String,
+    data: String,
+}
+
+pub fn greeting(context: &mut SessionContext) {
+    match context
+        .writer
+        .try_write(b"220 mail.shicheng.lu ESMTP ready\r\n")
+    {
+        Ok(_) => (),
+        Err(e) => {
+            eprintln!("Write error for {}, {}", context.address, e);
+        }
+    };
+}
+
+pub fn ehlo(context: &mut SessionContext) {
     // extended helo
     // "EHLO" SP ( Domain / address-literal ) CRLF
     // reply 250 OK
@@ -23,7 +99,7 @@ pub fn ehlo(line: &mut String, reader: &mut BufReader<OwnedReadHalf>, writer: &m
         250 shicheng.lu\r\n\
     ";
 
-    match writer.try_write(response) {
+    match context.writer.try_write(response) {
         Ok(_) => (),
         Err(e) => {
             eprintln!("Error responding to EHLO, {}", e);
@@ -36,14 +112,14 @@ pub fn helo() { // helo
                 // reply 250 OK
 }
 
-pub fn mail(line: &mut String, reader: &mut BufReader<OwnedReadHalf>, writer: &mut OwnedWriteHalf) {
+pub fn mail(context: &mut SessionContext) {
     // mail
     // "MAIL FROM:" Reverse-path [SP mail-parameters] CRLF
 
     let response = b"\
         250 OK\r\n\
     ";
-    match writer.try_write(response) {
+    match context.writer.try_write(response) {
         Ok(_) => (),
         Err(e) => {
             eprintln!("Error responding to MAIL, {}", e);
@@ -51,12 +127,12 @@ pub fn mail(line: &mut String, reader: &mut BufReader<OwnedReadHalf>, writer: &m
     };
 }
 
-pub fn rcpt(line: &mut String, reader: &mut BufReader<OwnedReadHalf>, writer: &mut OwnedWriteHalf) {
+pub fn rcpt(context: &mut SessionContext) {
     // recipient
     // "RCPT TO:" ( "<Postmaster@" Domain ">" / "<Postmaster>" / Forward-path ) [SP Rcpt-parameters] CRLF
     let re = Regex::new(r"(?i)^RCPT TO:\s*<([^>]*)>(?:\s+(.+))?\s*$").unwrap();
     let response: &[u8];
-    if let Some(captures) = re.captures(line) {
+    if let Some(captures) = re.captures(&context.line) {
         println!("Hostname: {}", &captures[1]);
         if captures[1].ends_with("shicheng.lu") {
             response = b"250 Accepted\r\n";
@@ -67,7 +143,7 @@ pub fn rcpt(line: &mut String, reader: &mut BufReader<OwnedReadHalf>, writer: &m
         response = b"550 Policy\r\n";
     }
 
-    match writer.try_write(response) {
+    match context.writer.try_write(response) {
         Ok(_) => (),
         Err(e) => {
             eprintln!("Error responding to RCPT, {}", e);
@@ -75,18 +151,14 @@ pub fn rcpt(line: &mut String, reader: &mut BufReader<OwnedReadHalf>, writer: &m
     };
 }
 
-pub async fn data(
-    line: &mut String,
-    reader: &mut BufReader<OwnedReadHalf>,
-    writer: &mut OwnedWriteHalf,
-) {
+pub async fn data(context: &mut SessionContext) {
     // data
     // "DATA" CRLF
     // send 354
     let response = b"\
         354 End data with <CRLF>.<CRLF>\r\n\
     ";
-    match writer.try_write(response) {
+    match context.writer.try_write(response) {
         Ok(_) => (),
         Err(e) => {
             eprintln!("Error responding to DATA, {}", e);
@@ -94,7 +166,7 @@ pub async fn data(
     };
     loop {
         let mut data: String = String::new();
-        let bytes_read = match reader.read_line(&mut data).await {
+        let bytes_read = match context.reader.read_line(&mut data).await {
             Ok(0) => 0,
             Ok(n) => n,
             Err(e) => {
@@ -114,7 +186,7 @@ pub async fn data(
     let response = b"\
         250 OK: Message accepted for delivery\r\n\
     ";
-    match writer.write_all(response).await {
+    match context.writer.write_all(response).await {
         Ok(_) => (),
         Err(e) => {
             eprintln!("Error responding to DATA, {}", e);
@@ -122,12 +194,16 @@ pub async fn data(
     };
 }
 
-pub fn rset() { // reset
-                // "RSET" CRLF
+pub fn rset(context: &mut SessionContext) {
+    // reset
+    // "RSET" CRLF
+
+    // resets the transaction, discarding all pending
+    context.transaction = None;
 }
 
-pub fn vrfy() { // verify
-                // "VRFY" SP String CRLF
+pub fn vrfy(context: &mut SessionContext) { // verify
+                                            // "VRFY" SP String CRLF
 }
 
 pub fn expn() { // expand
@@ -143,13 +219,13 @@ pub fn noop() {
     // send a "250 OK"
 }
 
-pub fn quit(line: &mut String, reader: &mut BufReader<OwnedReadHalf>, writer: &mut OwnedWriteHalf) {
+pub fn quit(context: &mut SessionContext) {
     // "QUIT" CRLF
     // send a "221 OK"
     let response = b"\
         221 OK\r\n\
     ";
-    match writer.try_write(response) {
+    match context.writer.try_write(response) {
         Ok(_) => (),
         Err(e) => {
             eprintln!("Error responding to DATA, {}", e);
@@ -157,17 +233,13 @@ pub fn quit(line: &mut String, reader: &mut BufReader<OwnedReadHalf>, writer: &m
     };
 }
 
-pub fn starttls(
-    line: &mut String,
-    reader: &mut BufReader<OwnedReadHalf>,
-    writer: &mut OwnedWriteHalf,
-) {
+pub fn starttls(context: &mut SessionContext) {
     // "STARTTLS" CRLF
     // send a "221 OK"
     let response = b"\
         220 Ready to start TLS\r\n\
     ";
-    match writer.try_write(response) {
+    match context.writer.try_write(response) {
         Ok(_) => (),
         Err(e) => {
             eprintln!("Error responding to DATA, {}", e);
