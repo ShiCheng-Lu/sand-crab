@@ -1,5 +1,4 @@
 use std::net::SocketAddr;
-use std::ptr::null;
 
 use regex::Regex;
 use tokio::io::AsyncBufReadExt;
@@ -44,7 +43,7 @@ pub async fn read_line(context: &mut SessionContext) -> bool {
     };
 }
 
-pub async fn handle_command(context: &mut SessionContext, transaction: Option<MailTransaction>) -> Option<MailTransaction> {
+pub async fn handle_command(context: &mut SessionContext, transaction: MailTransaction) -> MailTransaction {
     if context.line.starts_with("EHLO") {
         ehlo(context);
     } else if context.line.starts_with("HELO") {
@@ -52,7 +51,7 @@ pub async fn handle_command(context: &mut SessionContext, transaction: Option<Ma
     } else if context.line.starts_with("MAIL") {
         return mail(context, transaction);
     } else if context.line.starts_with("RCPT") {
-        rcpt(context);
+        return rcpt(context, transaction);
     } else if context.line.starts_with("DATA") {
         return data(context, transaction).await;
     } else if context.line.starts_with("QUIT") {
@@ -61,7 +60,7 @@ pub async fn handle_command(context: &mut SessionContext, transaction: Option<Ma
         return rset(context).await;
     } else {
         // unknown command
-        let response = b"250 OK\r\n";
+        let response = b"502 5.5.2 Command not recognized.\r\n";
         match context.writer.write_all(response).await {
             Ok(_) => (),
             Err(e) => {
@@ -134,7 +133,7 @@ pub fn helo(context: &mut SessionContext) {
     };
 }
 
-pub fn mail(context: &mut SessionContext, transaction: Option<MailTransaction>) -> Option<MailTransaction> {
+pub fn mail(context: &mut SessionContext, transaction: MailTransaction) -> MailTransaction {
     // mail
     // "MAIL FROM:" Reverse-path [SP mail-parameters] CRLF
 
@@ -146,23 +145,44 @@ pub fn mail(context: &mut SessionContext, transaction: Option<MailTransaction>) 
         }
     };
 
-    return Some(MailTransaction {
+    return MailTransaction {
         sender: String::new(),
-        ..transaction.unwrap_or(MailTransaction::new())
-    });
+        ..transaction
+    };
 }
 
-pub fn rcpt(context: &mut SessionContext) {
+static VALID_MAILS: &[&str] = &[
+    "postmaster@shicheng.lu",
+    "test@shicheng.lu",
+];
+fn email_valid(recipient: String) -> bool {
+    return VALID_MAILS.iter().any(|&address| address == recipient);
+}
+
+pub fn rcpt(context: &mut SessionContext, transaction: MailTransaction) -> MailTransaction {
     // recipient
     // "RCPT TO:" ( "<Postmaster@" Domain ">" / "<Postmaster>" / Forward-path ) [SP Rcpt-parameters] CRLF
     let re = Regex::new(r"(?i)^RCPT TO:\s*<([^>]*)>(?:\s+(.+))?\s*$").unwrap();
     let response: &[u8];
     if let Some(captures) = re.captures(&context.line) {
         println!("Hostname: {}", &captures[1]);
-        if captures[1].ends_with("shicheng.lu") {
-            response = b"250 Accepted\r\n";
-        } else {
+        let recipient = captures[1].to_string();
+        if !captures[1].ends_with("shicheng.lu") {
             response = b"550 5.7.1 Relay not permitted\r\n";
+        } else if !email_valid(recipient.clone()) {
+            response = b"550 5.1.1 User unknown\r\n";
+        } else {
+            response = b"250 Accepted\r\n";
+        }
+        match context.writer.try_write(response) {
+            Ok(_) => (),
+            Err(e) => {
+                eprintln!("Error responding to RCPT, {}", e);
+            }
+        };
+        return MailTransaction {
+            recipient,
+            ..transaction
         }
     } else {
         response = b"550 Policy\r\n";
@@ -174,18 +194,13 @@ pub fn rcpt(context: &mut SessionContext) {
             eprintln!("Error responding to RCPT, {}", e);
         }
     };
+    return transaction;
 }
 
-pub async fn data(context: &mut SessionContext, transaction: Option<MailTransaction>) -> Option<MailTransaction> {
+pub async fn data(context: &mut SessionContext, transaction: MailTransaction) -> MailTransaction {
     // data
     // "DATA" CRLF
     // send 354
-
-    let Some(transaction) = transaction else {
-        eprintln!("No transaction started");
-        return None;
-    };
-
     let response = b"354 End data with <CRLF>.<CRLF>\r\n";
     match context.writer.try_write(response) {
         Ok(_) => (),
@@ -195,7 +210,9 @@ pub async fn data(context: &mut SessionContext, transaction: Option<MailTransact
     };
     let mut data: String = String::new();
     loop {
-        read_line(context).await;
+        if !read_line(context).await {
+            break;
+        }
         print!("Received data: {}", context.line);
 
         if context.line == ".\r\n" {
@@ -217,13 +234,16 @@ pub async fn data(context: &mut SessionContext, transaction: Option<MailTransact
         }
     };
 
-    return Some(MailTransaction {
+    Some(MailTransaction {
         data,
         ..transaction
     });
+
+    // clears the transaction after a reset
+    return MailTransaction::new();
 }
 
-pub async fn rset(context: &mut SessionContext) -> Option<MailTransaction> {
+pub async fn rset(context: &mut SessionContext) -> MailTransaction {
     // reset
     // "RSET" CRLF
     
@@ -235,7 +255,7 @@ pub async fn rset(context: &mut SessionContext) -> Option<MailTransaction> {
         }
     };
     // resets the transaction, discarding all pending data
-    return None;
+    return MailTransaction::new();
 }
 
 pub fn vrfy(context: &mut SessionContext) { // verify
