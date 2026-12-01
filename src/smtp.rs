@@ -1,5 +1,4 @@
 use std::net::SocketAddr;
-use std::option;
 use std::ptr::null;
 
 use regex::Regex;
@@ -14,7 +13,6 @@ pub struct SessionContext {
     reader: BufReader<OwnedReadHalf>,
     writer: OwnedWriteHalf,
     address: SocketAddr,
-    transaction: Option<MailTransaction>,
 }
 
 impl SessionContext {
@@ -25,12 +23,12 @@ impl SessionContext {
             reader: BufReader::new(reader),
             writer: writer,
             address: addr,
-            transaction: None,
         }
     }
 }
 
 pub async fn read_line(context: &mut SessionContext) -> bool {
+    context.line.clear();
     return match context.reader.read_line(&mut context.line).await {
         Ok(0) => {
             println!("Connection ended");
@@ -44,17 +42,21 @@ pub async fn read_line(context: &mut SessionContext) -> bool {
     };
 }
 
-pub async fn handle_command(context: &mut SessionContext) {
+pub async fn handle_command(context: &mut SessionContext, transaction: Option<MailTransaction>) -> Option<MailTransaction> {
     if context.line.starts_with("EHLO") {
         ehlo(context);
+    } else if context.line.starts_with("HELO") {
+        helo(context);
     } else if context.line.starts_with("MAIL") {
         mail(context);
     } else if context.line.starts_with("RCPT") {
         rcpt(context);
     } else if context.line.starts_with("DATA") {
-        data(context).await;
+        return data(context, transaction).await;
     } else if context.line.starts_with("QUIT") {
         quit(context);
+    } else if context.line.starts_with("RSET") {
+        return rset(context);
     } else {
         // unknown command
         let response = b"250 OK\r\n";
@@ -65,11 +67,11 @@ pub async fn handle_command(context: &mut SessionContext) {
             }
         };
     }
-
-    context.line.clear();
+    // default just return the existing transaction
+    return transaction;
 }
 
-struct MailTransaction {
+pub struct MailTransaction {
     sender: String,
     recipient: String,
     data: String,
@@ -107,9 +109,18 @@ pub fn ehlo(context: &mut SessionContext) {
     };
 }
 
-pub fn helo() { // helo
-                // "HELO" SP Domain CLRF
-                // reply 250 OK
+pub fn helo(context: &mut SessionContext) {
+    // helo
+    // "HELO" SP Domain CLRF
+    // reply 250 OK
+    let response = b"250 shicheng.lu";
+
+    match context.writer.try_write(response) {
+        Ok(_) => (),
+        Err(e) => {
+            eprintln!("Error responding to HELO, {}", e);
+        }
+    };
 }
 
 pub fn mail(context: &mut SessionContext) {
@@ -151,10 +162,16 @@ pub fn rcpt(context: &mut SessionContext) {
     };
 }
 
-pub async fn data(context: &mut SessionContext) {
+pub async fn data(context: &mut SessionContext, transaction: Option<MailTransaction>) -> Option<MailTransaction> {
     // data
     // "DATA" CRLF
     // send 354
+
+    let Some(transaction) = transaction else {
+        eprintln!("No transaction started");
+        return None;
+    };
+
     let response = b"\
         354 End data with <CRLF>.<CRLF>\r\n\
     ";
@@ -164,23 +181,20 @@ pub async fn data(context: &mut SessionContext) {
             eprintln!("Error responding to DATA, {}", e);
         }
     };
+    let mut data: String = String::new();
     loop {
-        let mut data: String = String::new();
-        let bytes_read = match context.reader.read_line(&mut data).await {
-            Ok(0) => 0,
-            Ok(n) => n,
-            Err(e) => {
-                eprintln!("Read error from {}", e);
-                break;
-            }
-        };
-        print!("Received data: {}", data);
+        read_line(context).await;
+        print!("Received data: {}", context.line);
 
-        if data == ".\r\n" {
+        if context.line == ".\r\n" {
             println!("Ending");
             break;
         }
-        data.clear();
+        if let Some(line) = context.line.strip_prefix(".") {
+            data.push_str(line);
+        } else {
+            data.push_str(&context.line);
+        }
     }
 
     let response = b"\
@@ -192,14 +206,28 @@ pub async fn data(context: &mut SessionContext) {
             eprintln!("Error responding to DATA, {}", e);
         }
     };
+
+    return Some(MailTransaction {
+        data,
+        ..transaction
+    });
 }
 
-pub fn rset(context: &mut SessionContext) {
+pub fn rset(context: &mut SessionContext) -> Option<MailTransaction> {
     // reset
     // "RSET" CRLF
-
-    // resets the transaction, discarding all pending
-    context.transaction = None;
+    
+    let response = b"\
+    250 OK: Reset transaction\r\n\
+    ";
+    match context.writer.write_all(response).await {
+        Ok(_) => (),
+        Err(e) => {
+            eprintln!("Error responding to DATA, {}", e);
+        }
+    };
+    // resets the transaction, discarding all pending data
+    return None;
 }
 
 pub fn vrfy(context: &mut SessionContext) { // verify

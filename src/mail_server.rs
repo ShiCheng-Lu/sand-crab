@@ -13,11 +13,12 @@ pub async fn smtp_session(socket: TcpStream, addr: SocketAddr) {
 
     smtp::greeting(&mut context);
 
+    let mut transaction: Option<smtp::MailTransaction> = None;
     loop {
         if !smtp::read_line(&mut context).await {
             break;
         };
         print!("Received line: {}", context.line);
-        smtp::handle_command(&mut context).await;
+        transaction = smtp::handle_command(&mut context, transaction).await;
     }
 }
