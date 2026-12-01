@@ -1,1 +1,1 @@
-tmux new -s mail "sh start.sh"
+tmux new -d -s mail "sh start.sh"
