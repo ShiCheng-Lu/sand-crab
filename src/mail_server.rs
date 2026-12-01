@@ -13,7 +13,7 @@ pub async fn smtp_session(socket: TcpStream, addr: SocketAddr) {
     let mut transaction: smtp::MailTransaction = smtp::MailTransaction::new();
     // stop when the client sends QUIT or the connection ends
     while !context.quit && smtp::read_line(&mut context).await {
-        println!("Received line: {}", context.line);
+        print!("Received line: {}", context.line);
         transaction = smtp::handle_command(&mut context, transaction).await;
     }
 }

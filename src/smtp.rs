@@ -49,9 +49,9 @@ pub async fn handle_command(
     transaction: MailTransaction,
 ) -> MailTransaction {
     if context.line.starts_with("EHLO") {
-        ehlo(context).await;
+        return ehlo(context).await;
     } else if context.line.starts_with("HELO") {
-        helo(context).await;
+        return helo(context).await;
     } else if context.line.starts_with("MAIL") {
         return mail(context, transaction).await;
     } else if context.line.starts_with("RCPT") {
@@ -107,7 +107,7 @@ pub async fn greeting(context: &mut SessionContext) {
     };
 }
 
-pub async fn ehlo(context: &mut SessionContext) {
+pub async fn ehlo(context: &mut SessionContext) -> MailTransaction {
     // extended helo
     // "EHLO" SP ( Domain / address-literal ) CRLF
     // reply 250 OK
@@ -123,9 +123,10 @@ pub async fn ehlo(context: &mut SessionContext) {
             eprintln!("Error responding to EHLO, {}", e);
         }
     };
+    return MailTransaction::new();
 }
 
-pub async fn helo(context: &mut SessionContext) {
+pub async fn helo(context: &mut SessionContext) -> MailTransaction {
     // helo
     // "HELO" SP Domain CLRF
     // reply 250 OK
@@ -137,6 +138,7 @@ pub async fn helo(context: &mut SessionContext) {
             eprintln!("Error responding to HELO, {}", e);
         }
     };
+    return MailTransaction::new();
 }
 
 pub async fn mail(context: &mut SessionContext, mut transaction: MailTransaction) -> MailTransaction {
@@ -211,7 +213,7 @@ pub async fn data(context: &mut SessionContext, transaction: MailTransaction) ->
     // "DATA" CRLF
     // send 354
     let response = b"354 End data with <CRLF>.<CRLF>\r\n";
-    match context.writer.try_write(response) {
+    match context.writer.write_all(response).await {
         Ok(_) => (),
         Err(e) => {
             eprintln!("Error responding to DATA, {}", e);
@@ -270,7 +272,7 @@ pub async fn rset(context: &mut SessionContext) -> MailTransaction {
 pub async fn vrfy(context: &mut SessionContext) {
     // verify
     // "VRFY" SP String CRLF
-    let re = Regex::new(r"(?i)^VRFY\s*([^\s]*)\s*$").unwrap();
+    let re = Regex::new(r"(?i)^VRFY\s+(\S+)\s*$").unwrap();
     let response: Vec<u8>;
     if let Some(captures) = re.captures(&context.line) {
         let recipient = captures[1].to_string();
