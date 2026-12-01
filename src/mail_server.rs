@@ -1,12 +1,10 @@
 use crate::smtp;
 
 use std::net::SocketAddr;
-use tokio::io::AsyncBufReadExt;
-use tokio::io::AsyncWriteExt;
-use tokio::io::BufReader;
 use tokio::net::TcpStream;
 
 pub async fn smtp_session(socket: TcpStream, addr: SocketAddr) {
+    print!("Initialized session");
     let (reader, writer) = socket.into_split();
 
     let mut context = smtp::SessionContext::new(addr, reader, writer);
@@ -16,6 +14,7 @@ pub async fn smtp_session(socket: TcpStream, addr: SocketAddr) {
     let mut transaction: Option<smtp::MailTransaction> = None;
     loop {
         if !smtp::read_line(&mut context).await {
+            print!("what?");
             break;
         };
         print!("Received line: {}", context.line);

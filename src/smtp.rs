@@ -29,15 +29,17 @@ impl SessionContext {
 
 pub async fn read_line(context: &mut SessionContext) -> bool {
     context.line.clear();
-    return match context.reader.read_line(&mut context.line).await {
+    match context.reader.read_line(&mut context.line).await {
         Ok(0) => {
             println!("Connection ended");
-            true
+            return false
         }
-        Ok(_) => false,
+        Ok(_) => {
+            return true
+        },
         Err(e) => {
             eprintln!("Read error from {}, {}", context.address, e);
-            true
+            return false
         }
     };
 }
@@ -48,7 +50,7 @@ pub async fn handle_command(context: &mut SessionContext, transaction: Option<Ma
     } else if context.line.starts_with("HELO") {
         helo(context);
     } else if context.line.starts_with("MAIL") {
-        mail(context);
+        return mail(context, transaction);
     } else if context.line.starts_with("RCPT") {
         rcpt(context);
     } else if context.line.starts_with("DATA") {
@@ -56,7 +58,7 @@ pub async fn handle_command(context: &mut SessionContext, transaction: Option<Ma
     } else if context.line.starts_with("QUIT") {
         quit(context);
     } else if context.line.starts_with("RSET") {
-        return rset(context);
+        return rset(context).await;
     } else {
         // unknown command
         let response = b"250 OK\r\n";
@@ -75,6 +77,17 @@ pub struct MailTransaction {
     sender: String,
     recipient: String,
     data: String,
+}
+
+impl MailTransaction {
+    // Add `pub` to expose the constructor outside the current module
+    pub fn new() -> Self {
+        Self {
+            sender: String::new(),
+            recipient: String::new(),
+            data: String::new(),
+        }
+    }
 }
 
 pub fn greeting(context: &mut SessionContext) {
@@ -97,9 +110,7 @@ pub fn ehlo(context: &mut SessionContext) {
         250-mail.shicheng.lu\r\n\
         250 STARTTLS\r\n\
     ";
-    let response = b"\
-        250 shicheng.lu\r\n\
-    ";
+    let response = b"250 shicheng.lu\r\n";
 
     match context.writer.try_write(response) {
         Ok(_) => (),
@@ -113,7 +124,7 @@ pub fn helo(context: &mut SessionContext) {
     // helo
     // "HELO" SP Domain CLRF
     // reply 250 OK
-    let response = b"250 shicheng.lu";
+    let response = b"250 shicheng.lu\r\n";
 
     match context.writer.try_write(response) {
         Ok(_) => (),
@@ -123,19 +134,22 @@ pub fn helo(context: &mut SessionContext) {
     };
 }
 
-pub fn mail(context: &mut SessionContext) {
+pub fn mail(context: &mut SessionContext, transaction: Option<MailTransaction>) -> Option<MailTransaction> {
     // mail
     // "MAIL FROM:" Reverse-path [SP mail-parameters] CRLF
 
-    let response = b"\
-        250 OK\r\n\
-    ";
+    let response = b"250 OK\r\n";
     match context.writer.try_write(response) {
         Ok(_) => (),
         Err(e) => {
             eprintln!("Error responding to MAIL, {}", e);
         }
     };
+
+    return Some(MailTransaction {
+        sender: String::new(),
+        ..transaction.unwrap_or(MailTransaction::new())
+    });
 }
 
 pub fn rcpt(context: &mut SessionContext) {
@@ -172,9 +186,7 @@ pub async fn data(context: &mut SessionContext, transaction: Option<MailTransact
         return None;
     };
 
-    let response = b"\
-        354 End data with <CRLF>.<CRLF>\r\n\
-    ";
+    let response = b"354 End data with <CRLF>.<CRLF>\r\n";
     match context.writer.try_write(response) {
         Ok(_) => (),
         Err(e) => {
@@ -197,9 +209,7 @@ pub async fn data(context: &mut SessionContext, transaction: Option<MailTransact
         }
     }
 
-    let response = b"\
-        250 OK: Message accepted for delivery\r\n\
-    ";
+    let response = b"250 OK: Message accepted for delivery\r\n";
     match context.writer.write_all(response).await {
         Ok(_) => (),
         Err(e) => {
@@ -213,13 +223,11 @@ pub async fn data(context: &mut SessionContext, transaction: Option<MailTransact
     });
 }
 
-pub fn rset(context: &mut SessionContext) -> Option<MailTransaction> {
+pub async fn rset(context: &mut SessionContext) -> Option<MailTransaction> {
     // reset
     // "RSET" CRLF
     
-    let response = b"\
-    250 OK: Reset transaction\r\n\
-    ";
+    let response = b"250 OK: Reset transaction\r\n";
     match context.writer.write_all(response).await {
         Ok(_) => (),
         Err(e) => {
@@ -250,9 +258,7 @@ pub fn noop() {
 pub fn quit(context: &mut SessionContext) {
     // "QUIT" CRLF
     // send a "221 OK"
-    let response = b"\
-        221 OK\r\n\
-    ";
+    let response = b"221 OK\r\n";
     match context.writer.try_write(response) {
         Ok(_) => (),
         Err(e) => {
