@@ -1,1 +1,1 @@
-tmux new -s mail "cargo run"
+tmux new -s mail "sh start.sh"
