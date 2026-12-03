@@ -2,6 +2,7 @@ use crate::smtp;
 
 use std::net::SocketAddr;
 use tokio::net::TcpStream;
+use tokio::net::TcpListener;
 
 pub async fn smtp_session(socket: TcpStream, addr: SocketAddr) {
     let (reader, writer) = socket.into_split();
@@ -15,5 +16,19 @@ pub async fn smtp_session(socket: TcpStream, addr: SocketAddr) {
     while !context.quit && smtp::read_line(&mut context).await {
         print!("Received line: {}", context.line);
         transaction = smtp::handle_command(&mut context, transaction).await;
+    }
+}
+
+pub async fn smtp_server(listener: TcpListener) {
+    loop {
+        // wait for new client
+        match listener.accept().await {
+            Ok((socket, addr)) => {
+                tokio::spawn(smtp_session(socket, addr));
+            },
+            Err(e) => {
+                eprintln!("{}", e);
+            }
+        };
     }
 }

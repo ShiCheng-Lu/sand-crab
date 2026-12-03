@@ -1,18 +1,21 @@
 mod mail_server;
 mod smtp;
+mod interface;
 
-use mail_server::smtp_session;
 use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let listener = TcpListener::bind("0.0.0.0:25").await?;
+    let listener25 = TcpListener::bind("0.0.0.0:25").await?;
     println!("Listening on port 25");
+    
+    let listener443 = TcpListener::bind("0.0.0.0:443").await?;
+    println!("Listening on port 443");
 
-    loop {
-        // wait for new client
-        let (socket, addr) = listener.accept().await?;
+    let res1 = tokio::join!(
+        mail_server::smtp_server(listener25),
+        interface::interface_server(listener443)
+    );
 
-        tokio::spawn(smtp_session(socket, addr));
-    }
+    Ok(())
 }
