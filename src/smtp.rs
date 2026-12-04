@@ -85,7 +85,7 @@ pub async fn handle_command(
         return starttls(context).await;
     } else {
         // unknown command
-        write_line(context, "502 5.5.2 Command not recognized.");
+        write_line(context, "502 5.5.2 Command not recognized.").await;
     }
     // default just return the existing transaction
     return transaction;
@@ -109,7 +109,7 @@ impl MailTransaction {
 }
 
 pub async fn greeting(context: &mut SessionContext) {
-    write_line(context, "220 mail.shicheng.lu ESMTP ready");
+    write_line(context, "220 mail.shicheng.lu ESMTP ready").await;
 }
 
 pub async fn ehlo(context: &mut SessionContext) -> MailTransaction {
@@ -118,7 +118,7 @@ pub async fn ehlo(context: &mut SessionContext) -> MailTransaction {
     // reply 250 OK
     // write_line(context, "250-mail.shicheng.lu");
     // write_line(context, "250 STARTTLS");
-    write_line(context, "250 mail.shicheng.lu");
+    write_line(context, "250 mail.shicheng.lu").await;
 
     return MailTransaction::new();
 }
@@ -127,7 +127,7 @@ pub async fn helo(context: &mut SessionContext) -> MailTransaction {
     // helo
     // "HELO" SP Domain CLRF
     // reply 250 OK
-    write_line(context, "250 mail.shicheng.lu");
+    write_line(context, "250 mail.shicheng.lu").await;
 
     return MailTransaction::new();
 }
@@ -151,7 +151,7 @@ pub async fn mail(
     } else {
         response = "501 5.1.7 Bad sender address syntax";
     }
-    write_line(context, response);
+    write_line(context, response).await;
 
     return transaction;
 }
@@ -189,7 +189,7 @@ pub async fn rcpt(
     } else {
         response = "550 Policy";
     }
-    write_line(context, response);
+    write_line(context, response).await;
 
     return transaction;
 }
@@ -198,7 +198,7 @@ pub async fn data(context: &mut SessionContext, transaction: MailTransaction) ->
     // data
     // "DATA" CRLF
     // send 354
-    write_line(context, "354 End data with <CRLF>.<CRLF>");
+    write_line(context, "354 End data with <CRLF>.<CRLF>").await;
 
     let mut data: String = String::new();
     loop {
@@ -218,7 +218,7 @@ pub async fn data(context: &mut SessionContext, transaction: MailTransaction) ->
         }
     }
 
-    write_line(context, "250 OK: Message accepted for delivery");
+    write_line(context, "250 OK: Message accepted for delivery").await;
 
     // this is the mail data, we need to save it somewhere
     Some(MailTransaction {
@@ -233,7 +233,7 @@ pub async fn data(context: &mut SessionContext, transaction: MailTransaction) ->
 pub async fn rset(context: &mut SessionContext) -> MailTransaction {
     // reset
     // "RSET" CRLF
-    write_line(context, "250 OK: Reset transaction");
+    write_line(context, "250 OK: Reset transaction").await;
     // resets the transaction, discarding all pending data
     return MailTransaction::new();
 }
@@ -257,7 +257,7 @@ pub async fn vrfy(context: &mut SessionContext) {
     } else {
         response = "501 5.1.7 Bad verify syntax".to_string();
     }
-    write_line(context, &response);
+    write_line(context, &response).await;
 }
 
 pub fn expn() { // expand
@@ -271,13 +271,13 @@ pub fn help() {
 pub async fn noop(context: &mut SessionContext) {
     // "NOOP" [ SP String ] CRLF
     // send a "250 OK"
-    write_line(context, "250 OK");
+    write_line(context, "250 OK").await;
 }
 
 pub async fn quit(context: &mut SessionContext) {
     // "QUIT" CRLF
     // send a "221 OK"
-    write_line(context, "221 OK");
+    write_line(context, "221 OK").await;
     // RFC 5321 4.1.1.10: after replying 221 the server closes the channel
     context.quit = true;
 }
@@ -285,7 +285,7 @@ pub async fn quit(context: &mut SessionContext) {
 pub async fn starttls(context: &mut SessionContext) -> MailTransaction {
     // "STARTTLS" CRLF
     // send a "221 OK"
-    write_line(context, "220 Ready to start TLS");
+    write_line(context, "220 Ready to start TLS").await;
 
     return MailTransaction::new();
 }

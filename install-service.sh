@@ -1,4 +1,3 @@
-#!/bin/sh
 # Installs sand-crab.service into systemd, filling in this user, this repo's path and cargo's path.
 # Run as your normal user (NOT with sudo), from anywhere:  sh install-service.sh
 set -eu
