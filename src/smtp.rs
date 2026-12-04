@@ -6,6 +6,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::io::BufReader;
 use tokio::net::tcp::OwnedReadHalf;
 use tokio::net::tcp::OwnedWriteHalf;
+use tokio::net::TcpStream;
 
 pub struct SessionContext {
     pub line: String,
@@ -18,7 +19,8 @@ pub struct SessionContext {
 
 impl SessionContext {
     // Add `pub` to expose the constructor outside the current module
-    pub fn new(addr: SocketAddr, reader: OwnedReadHalf, writer: OwnedWriteHalf) -> Self {
+    pub fn new(addr: SocketAddr, socket: TcpStream) -> Self {
+        let (reader, writer) = socket.into_split();
         Self {
             line: String::new(),
             quit: false,
@@ -39,6 +41,19 @@ pub async fn read_line(context: &mut SessionContext) -> bool {
         Ok(_) => return true,
         Err(e) => {
             eprintln!("Read error from {}, {}", context.address, e);
+            return false;
+        }
+    };
+}
+
+pub async fn write_line(context: &mut SessionContext, str: &str) -> bool {
+    let data = [str, "\r\n"].concat();
+    match context.writer.write_all(data.as_bytes()).await {
+        Ok(_) => {
+            return true;
+        }
+        Err(e) => {
+            eprintln!("Error writing to {}, {}", context.address, e);
             return false;
         }
     };
@@ -66,15 +81,11 @@ pub async fn handle_command(
         noop(context).await;
     } else if context.line.starts_with("VRFY") {
         vrfy(context).await;
+    } else if context.line.starts_with("STARTTLS") {
+        return starttls(context).await;
     } else {
         // unknown command
-        let response = b"502 5.5.2 Command not recognized.\r\n";
-        match context.writer.write_all(response).await {
-            Ok(_) => (),
-            Err(e) => {
-                eprintln!("Error responding to DATA, {}", e);
-            }
-        };
+        write_line(context, "502 5.5.2 Command not recognized.");
     }
     // default just return the existing transaction
     return transaction;
@@ -98,31 +109,17 @@ impl MailTransaction {
 }
 
 pub async fn greeting(context: &mut SessionContext) {
-    let greeting = b"220 mail.shicheng.lu ESMTP ready\r\n";
-    match context.writer.write_all(greeting).await {
-        Ok(_) => (),
-        Err(e) => {
-            eprintln!("Write error for {}, {}", context.address, e);
-        }
-    };
+    write_line(context, "220 mail.shicheng.lu ESMTP ready");
 }
 
 pub async fn ehlo(context: &mut SessionContext) -> MailTransaction {
     // extended helo
     // "EHLO" SP ( Domain / address-literal ) CRLF
     // reply 250 OK
-    let response = b"\
-        250-mail.shicheng.lu\r\n\
-        250 STARTTLS\r\n\
-    ";
-    let response = b"250 mail.shicheng.lu\r\n";
+    // write_line(context, "250-mail.shicheng.lu");
+    // write_line(context, "250 STARTTLS");
+    write_line(context, "250 mail.shicheng.lu");
 
-    match context.writer.write_all(response).await {
-        Ok(_) => (),
-        Err(e) => {
-            eprintln!("Error responding to EHLO, {}", e);
-        }
-    };
     return MailTransaction::new();
 }
 
@@ -130,45 +127,36 @@ pub async fn helo(context: &mut SessionContext) -> MailTransaction {
     // helo
     // "HELO" SP Domain CLRF
     // reply 250 OK
-    let response = b"250 mail.shicheng.lu\r\n";
+    write_line(context, "250 mail.shicheng.lu");
 
-    match context.writer.write_all(response).await {
-        Ok(_) => (),
-        Err(e) => {
-            eprintln!("Error responding to HELO, {}", e);
-        }
-    };
     return MailTransaction::new();
 }
 
-pub async fn mail(context: &mut SessionContext, mut transaction: MailTransaction) -> MailTransaction {
+pub async fn mail(
+    context: &mut SessionContext,
+    mut transaction: MailTransaction,
+) -> MailTransaction {
     // mail
     // "MAIL FROM:" Reverse-path [SP mail-parameters] CRLF
 
     let re = Regex::new(r"(?i)^MAIL FROM:\s*<([^>]*)>\s*$").unwrap();
-    let response: &[u8];
+    let response: &str;
     if let Some(captures) = re.captures(&context.line) {
         let sender = captures[1].to_string();
-        response = b"250 OK\r\n";
+        response = "250 OK";
         transaction = MailTransaction {
             sender,
             ..transaction
         }
     } else {
-        response = b"501 5.1.7 Bad sender address syntax\r\n";
+        response = "501 5.1.7 Bad sender address syntax";
     }
-
-    match context.writer.write_all(response).await {
-        Ok(_) => (),
-        Err(e) => {
-            eprintln!("Error responding to MAIL, {}", e);
-        }
-    };
+    write_line(context, response);
 
     return transaction;
 }
 
-static VALID_MAILS: &[&str] = &["postmaster", "test"];
+static VALID_MAILS: &[&str] = &["postmaster", "test", "contact", "mail", "email"];
 fn email_valid(recipient: String) -> bool {
     if let Some(recipient) = recipient.strip_suffix("@shicheng.lu") {
         return VALID_MAILS.iter().any(|&address| address == recipient);
@@ -177,34 +165,32 @@ fn email_valid(recipient: String) -> bool {
     }
 }
 
-pub async fn rcpt(context: &mut SessionContext, mut transaction: MailTransaction) -> MailTransaction {
+pub async fn rcpt(
+    context: &mut SessionContext,
+    mut transaction: MailTransaction,
+) -> MailTransaction {
     // recipient
     // "RCPT TO:" ( "<Postmaster@" Domain ">" / "<Postmaster>" / Forward-path ) [SP Rcpt-parameters] CRLF
     let re = Regex::new(r"(?i)^RCPT TO:\s*<([^>]*)>(?:\s+(.+))?\s*$").unwrap();
-    let response: &[u8];
+    let response: &str;
     if let Some(captures) = re.captures(&context.line) {
         let recipient = captures[1].to_string();
         if !captures[1].ends_with("shicheng.lu") {
-            response = b"550 5.7.1 Relay not permitted\r\n";
+            response = "550 5.7.1 Relay not permitted";
         } else if !email_valid(recipient.clone()) {
-            response = b"550 5.1.1 User unknown\r\n";
+            response = "550 5.1.1 User unknown";
         } else {
-            response = b"250 Accepted\r\n";
+            response = "250 Accepted";
             transaction = MailTransaction {
                 recipient,
                 ..transaction
             }
         }
     } else {
-        response = b"550 Policy\r\n";
+        response = "550 Policy";
     }
+    write_line(context, response);
 
-    match context.writer.write_all(response).await {
-        Ok(_) => (),
-        Err(e) => {
-            eprintln!("Error responding to RCPT, {}", e);
-        }
-    };
     return transaction;
 }
 
@@ -212,13 +198,8 @@ pub async fn data(context: &mut SessionContext, transaction: MailTransaction) ->
     // data
     // "DATA" CRLF
     // send 354
-    let response = b"354 End data with <CRLF>.<CRLF>\r\n";
-    match context.writer.write_all(response).await {
-        Ok(_) => (),
-        Err(e) => {
-            eprintln!("Error responding to DATA, {}", e);
-        }
-    };
+    write_line(context, "354 End data with <CRLF>.<CRLF>");
+
     let mut data: String = String::new();
     loop {
         if !read_line(context).await {
@@ -237,14 +218,9 @@ pub async fn data(context: &mut SessionContext, transaction: MailTransaction) ->
         }
     }
 
-    let response = b"250 OK: Message accepted for delivery\r\n";
-    match context.writer.write_all(response).await {
-        Ok(_) => (),
-        Err(e) => {
-            eprintln!("Error responding to DATA, {}", e);
-        }
-    };
+    write_line(context, "250 OK: Message accepted for delivery");
 
+    // this is the mail data, we need to save it somewhere
     Some(MailTransaction {
         data,
         ..transaction
@@ -257,14 +233,7 @@ pub async fn data(context: &mut SessionContext, transaction: MailTransaction) ->
 pub async fn rset(context: &mut SessionContext) -> MailTransaction {
     // reset
     // "RSET" CRLF
-
-    let response = b"250 OK: Reset transaction\r\n";
-    match context.writer.write_all(response).await {
-        Ok(_) => (),
-        Err(e) => {
-            eprintln!("Error responding to DATA, {}", e);
-        }
-    };
+    write_line(context, "250 OK: Reset transaction");
     // resets the transaction, discarding all pending data
     return MailTransaction::new();
 }
@@ -273,7 +242,7 @@ pub async fn vrfy(context: &mut SessionContext) {
     // verify
     // "VRFY" SP String CRLF
     let re = Regex::new(r"(?i)^VRFY\s+(\S+)\s*$").unwrap();
-    let response: Vec<u8>;
+    let response: String;
     if let Some(captures) = re.captures(&context.line) {
         let recipient = captures[1].to_string();
         // accept "test", "test@shicheng.lu" and "<test@shicheng.lu>"
@@ -281,20 +250,14 @@ pub async fn vrfy(context: &mut SessionContext) {
         let recipient = recipient.trim_end_matches("@shicheng.lu");
 
         if !email_valid(recipient.to_string()) {
-            response = b"550 5.1.1 User unknown\r\n".to_vec();
+            response = "550 5.1.1 User unknown".to_string();
         } else {
-            response = format!("250 <{}@shicheng.lu>\r\n", recipient).into_bytes();
+            response = format!("250 <{}@shicheng.lu>\r\n", recipient);
         }
     } else {
-        response = b"501 5.1.7 Bad verify syntax\r\n".to_vec();
+        response = "501 5.1.7 Bad verify syntax".to_string();
     }
-
-    match context.writer.write_all(&response).await {
-        Ok(_) => (),
-        Err(e) => {
-            eprintln!("Error responding to VRFY, {}", e);
-        }
-    };
+    write_line(context, &response);
 }
 
 pub fn expn() { // expand
@@ -308,39 +271,21 @@ pub fn help() {
 pub async fn noop(context: &mut SessionContext) {
     // "NOOP" [ SP String ] CRLF
     // send a "250 OK"
-    let response = b"250 OK\r\n";
-    match context.writer.write_all(response).await {
-        Ok(_) => (),
-        Err(e) => {
-            eprintln!("Error responding to DATA, {}", e);
-        }
-    };
+    write_line(context, "250 OK");
 }
 
 pub async fn quit(context: &mut SessionContext) {
     // "QUIT" CRLF
     // send a "221 OK"
-    let response = b"221 OK\r\n";
-    match context.writer.write_all(response).await {
-        Ok(_) => (),
-        Err(e) => {
-            eprintln!("Error responding to QUIT, {}", e);
-        }
-    };
+    write_line(context, "221 OK");
     // RFC 5321 4.1.1.10: after replying 221 the server closes the channel
     context.quit = true;
 }
 
-pub async fn starttls(context: &mut SessionContext) {
+pub async fn starttls(context: &mut SessionContext) -> MailTransaction {
     // "STARTTLS" CRLF
     // send a "221 OK"
-    let response = b"\
-        220 Ready to start TLS\r\n\
-    ";
-    match context.writer.write_all(response).await {
-        Ok(_) => (),
-        Err(e) => {
-            eprintln!("Error responding to DATA, {}", e);
-        }
-    };
+    write_line(context, "220 Ready to start TLS");
+
+    return MailTransaction::new();
 }
