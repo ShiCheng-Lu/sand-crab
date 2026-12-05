@@ -19,8 +19,8 @@ pub struct SessionContext {
     pub line: String,
     // set by QUIT; the session loop closes the connection when this is true
     pub quit: bool,
-    connection: Connection,
     address: SocketAddr,
+    connection: Connection,
     tls_acceptor: TlsAcceptor,
 }
 
