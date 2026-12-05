@@ -19,7 +19,6 @@ struct Email {
     body: String,
 }
 
-
 pub async fn interface_server(listener: TcpListener) {
     let mut env = Environment::new();
     env.set_loader(path_loader("templates"));
@@ -32,7 +31,6 @@ pub async fn interface_server(listener: TcpListener) {
 
     axum::serve(listener, app).await.unwrap();
 }
-
 
 async fn inbox_handler(State(env): State<Arc<Environment<'static>>>) -> impl IntoResponse {
     let emails = vec![Email {

@@ -11,7 +11,6 @@ use uuid::Uuid;
 
 use crate::maildir;
 
-
 enum Connection {
     Plain(BufReader<TcpStream>),
     Tls(BufReader<TlsStream<TcpStream>>),
@@ -69,11 +68,15 @@ pub async fn write_line(context: &mut SessionContext, str: &str) -> bool {
     let data = [str, "\r\n"].concat();
     let result = match &mut context.connection {
         Connection::Plain(stream) => stream.write_all(data.as_bytes()).await,
-        Connection::Tls(stream) => stream.write_all(data.as_bytes()).await,
+        Connection::Tls(stream) => match stream.write_all(data.as_bytes()).await {
+            Ok(()) => stream.flush().await,
+            Err(e) => Err(e),
+        },
         Connection::Closed => Err(std::io::ErrorKind::NotConnected.into()),
     };
     match result {
         Ok(_) => {
+            println!("Sent: {}", str);
             return true;
         }
         Err(e) => {
@@ -248,15 +251,14 @@ pub async fn data(context: &mut SessionContext, transaction: MailTransaction) ->
         }
     }
 
-
     // this is the mail data, we need to save it somewhere
     let result = match maildir::write_mail(MailTransaction {
         data,
         ..transaction
-    }).await {
-        Ok(_) => {
-            "250 OK: Message accepted for delivery"
-        },
+    })
+    .await
+    {
+        Ok(_) => "250 2.0.0 OK: Message accepted for delivery",
         Err(e) => {
             eprintln!("Error mail to file, {}", e);
             "451 4.3.0 Local error in processing"
