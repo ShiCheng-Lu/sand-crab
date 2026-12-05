@@ -44,7 +44,8 @@ sudo chmod 600 "$CREDS"
 sudo apt install -y certbot python3-certbot-dns-cloudflare
 
 # 3. group that may read the certificate; sand-crab.service joins it via SupplementaryGroups.
-#    Adding your user too lets you inspect cert/ from a shell (after logging in again).
+#    Adding your user too lets you inspect cert/ from a shell (after logging in again or
+#    rebooting; step 7 offers a reboot).
 if ! getent group "$GROUP" > /dev/null; then
     sudo groupadd --system "$GROUP"
 fi
@@ -85,3 +86,18 @@ echo "Certificate files (readable by the $GROUP group):"
 echo "  $LINK/fullchain.pem -> /etc/letsencrypt/live/$DOMAIN/fullchain.pem"
 echo "  $LINK/privkey.pem   -> /etc/letsencrypt/live/$DOMAIN/privkey.pem"
 echo "Re-run 'sh install-service.sh' if sand-crab.service changed."
+
+# 7. new groups only apply to processes started after the change; shells opened through
+#    Raspberry Pi Connect inherit its long-running service's groups, so a reboot is the
+#    reliable way to get read access to cert/ from your own shell.
+if ! id -nG | tr ' ' '\n' | grep -qx "$GROUP"; then
+    echo
+    echo "Your current session isn't in the $GROUP group yet, so you can't read cert/ until"
+    echo "you log in again. A reboot might be required."
+    printf "Reboot now? [y/N] "
+    read -r ANSWER || ANSWER=
+    case "$ANSWER" in
+        [yY]|[yY][eE][sS]) sudo reboot ;;
+        *) echo "Not rebooting. Reboot later with: sudo reboot" ;;
+    esac
+fi
