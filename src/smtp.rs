@@ -248,13 +248,20 @@ pub async fn data(context: &mut SessionContext, transaction: MailTransaction) ->
         }
     }
 
-    write_line(context, "250 OK: Message accepted for delivery").await;
 
     // this is the mail data, we need to save it somewhere
-    maildir::write_mail(MailTransaction {
+    match maildir::write_mail(MailTransaction {
         data,
         ..transaction
-    }).await;
+    }).await {
+        Ok(_) => {
+            write_line(context, "250 OK: Message accepted for delivery").await;
+        },
+        Err(e) => {
+            eprintln!("Error writing mail to file, {}", e);
+            write_line(context, "451 4.3.0 Local error in processing").await;
+        }
+    };
 
     // clears the transaction after a reset
     return MailTransaction::new();
