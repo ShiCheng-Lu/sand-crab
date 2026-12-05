@@ -14,5 +14,4 @@ View logs with `journalctl -u sand-crab -f`
 
 Restart at any time with `sudo systemctl restart sand-crab`
 
-
-This service is started with the current user location.
+This service is started with the current user permissions.

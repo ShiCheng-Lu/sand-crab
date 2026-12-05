@@ -4,36 +4,52 @@ use regex::Regex;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::io::BufReader;
-use tokio::net::tcp::OwnedReadHalf;
-use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::TcpStream;
+use tokio_rustls::server::TlsStream;
+use tokio_rustls::TlsAcceptor;
+
+
+enum Connection {
+    Plain(BufReader<TcpStream>),
+    Tls(BufReader<TlsStream<TcpStream>>),
+    Closed,
+}
 
 pub struct SessionContext {
     pub line: String,
     // set by QUIT; the session loop closes the connection when this is true
     pub quit: bool,
-    reader: BufReader<OwnedReadHalf>,
-    writer: OwnedWriteHalf,
+    connection: Connection,
     address: SocketAddr,
+    tls_acceptor: TlsAcceptor,
 }
 
 impl SessionContext {
     // Add `pub` to expose the constructor outside the current module
-    pub fn new(addr: SocketAddr, socket: TcpStream) -> Self {
-        let (reader, writer) = socket.into_split();
+    pub fn new(addr: SocketAddr, socket: TcpStream, tls_acceptor: TlsAcceptor) -> Self {
         Self {
             line: String::new(),
             quit: false,
-            reader: BufReader::new(reader),
-            writer,
+            connection: Connection::Plain(BufReader::new(socket)),
             address: addr,
+            tls_acceptor,
         }
+    }
+
+    fn is_tls(&self) -> bool {
+        matches!(self.connection, Connection::Tls(_))
     }
 }
 
 pub async fn read_line(context: &mut SessionContext) -> bool {
     context.line.clear();
-    match context.reader.read_line(&mut context.line).await {
+
+    let result = match &mut context.connection {
+        Connection::Plain(reader) => reader.read_line(&mut context.line).await,
+        Connection::Tls(reader) => reader.read_line(&mut context.line).await,
+        Connection::Closed => Ok(0),
+    };
+    match result {
         Ok(0) => {
             println!("Connection ended");
             return false;
@@ -48,7 +64,12 @@ pub async fn read_line(context: &mut SessionContext) -> bool {
 
 pub async fn write_line(context: &mut SessionContext, str: &str) -> bool {
     let data = [str, "\r\n"].concat();
-    match context.writer.write_all(data.as_bytes()).await {
+    let result = match &mut context.connection {
+        Connection::Plain(stream) => stream.write_all(data.as_bytes()).await,
+        Connection::Tls(stream) => stream.write_all(data.as_bytes()).await,
+        Connection::Closed => Err(std::io::ErrorKind::NotConnected.into()),
+    };
+    match result {
         Ok(_) => {
             return true;
         }
@@ -81,8 +102,8 @@ pub async fn handle_command(
         noop(context).await;
     } else if context.line.starts_with("VRFY") {
         vrfy(context).await;
-    // } else if context.line.starts_with("STARTTLS") {
-    //     return starttls(context).await;
+    } else if context.line.starts_with("STARTTLS") {
+        return starttls(context).await;
     } else {
         // unknown command
         write_line(context, "502 5.5.2 Command not recognized.").await;
@@ -116,9 +137,13 @@ pub async fn ehlo(context: &mut SessionContext) -> MailTransaction {
     // extended helo
     // "EHLO" SP ( Domain / address-literal ) CRLF
     // reply 250 OK
-    // write_line(context, "250-mail.shicheng.lu");
-    // write_line(context, "250 STARTTLS");
-    write_line(context, "250 mail.shicheng.lu").await;
+    // RFC 3207: only offer STARTTLS while the connection is still plain
+    if context.is_tls() {
+        write_line(context, "250 mail.shicheng.lu").await;
+    } else {
+        write_line(context, "250-mail.shicheng.lu").await;
+        write_line(context, "250 STARTTLS").await;
+    }
 
     return MailTransaction::new();
 }
@@ -284,8 +309,40 @@ pub async fn quit(context: &mut SessionContext) {
 
 pub async fn starttls(context: &mut SessionContext) -> MailTransaction {
     // "STARTTLS" CRLF
-    // send a "221 OK"
+    if context.is_tls() {
+        write_line(context, "503 5.5.1 TLS already active").await;
+        return MailTransaction::new();
+    }
+    // the client must wait for our 220 before starting the handshake. Anything it sent
+    // after STARTTLS is already in the read buffer as plain text, and could be a command
+    // injected by an attacker, so refuse instead of carrying it into the TLS session.
+    if let Connection::Plain(reader) = &context.connection {
+        if !reader.buffer().is_empty() {
+            write_line(context, "501 5.5.4 No data allowed after STARTTLS").await;
+            context.quit = true;
+            return MailTransaction::new();
+        }
+    }
+
     write_line(context, "220 Ready to start TLS").await;
 
+    // take the plain stream out of the context (leaving Closed behind) so it can be
+    // moved into the handshake; the TLS stream that comes back takes its place
+    let Connection::Plain(reader) = std::mem::replace(&mut context.connection, Connection::Closed)
+    else {
+        context.quit = true;
+        return MailTransaction::new();
+    };
+    // the buffer is empty (checked above), so nothing is lost by dropping the BufReader
+    match context.tls_acceptor.accept(reader.into_inner()).await {
+        Ok(tls) => context.connection = Connection::Tls(BufReader::new(tls)),
+        Err(e) => {
+            // the connection is unusable after a failed handshake: leave it Closed
+            eprintln!("TLS handshake with {} failed: {}", context.address, e);
+            context.quit = true;
+        }
+    }
+
+    // RFC 3207: forget everything from before TLS; the client starts again with EHLO
     return MailTransaction::new();
 }

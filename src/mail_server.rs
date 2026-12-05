@@ -3,13 +3,10 @@ use crate::smtp;
 use std::net::SocketAddr;
 use tokio::net::TcpStream;
 use tokio::net::TcpListener;
-use tokio_rustls::rustls::pki_types::pem::PemObject;
-use tokio_rustls::rustls::pki_types::CertificateDer;
-use tokio_rustls::rustls::pki_types::PrivateKeyDer;
 use tokio_rustls::TlsAcceptor;
 
-pub async fn smtp_session(socket: TcpStream, addr: SocketAddr) {
-    let mut context = smtp::SessionContext::new(addr, socket);
+pub async fn smtp_session(socket: TcpStream, addr: SocketAddr, tls_acceptor: TlsAcceptor) {
+    let mut context = smtp::SessionContext::new(addr, socket, tls_acceptor);
 
     smtp::greeting(&mut context).await;
 
@@ -21,12 +18,12 @@ pub async fn smtp_session(socket: TcpStream, addr: SocketAddr) {
     }
 }
 
-pub async fn smtp_server(listener: TcpListener) {
+pub async fn smtp_server(listener: TcpListener, tls_acceptor: TlsAcceptor) {
     loop {
         // wait for new client
         match listener.accept().await {
             Ok((socket, addr)) => {
-                tokio::spawn(smtp_session(socket, addr));
+                tokio::spawn(smtp_session(socket, addr, tls_acceptor.clone()));
             },
             Err(e) => {
                 eprintln!("{}", e);
