@@ -205,14 +205,14 @@ pub async fn rcpt(
     let response: &str;
     if let Some(captures) = re.captures(&context.line) {
         let recipient = captures[1].to_string();
-        if !captures[1].ends_with("shicheng.lu") {
+        if !captures[1].ends_with("@shicheng.lu") {
             response = "550 5.7.1 Relay not permitted";
         } else if !email_valid(recipient.clone()) {
             response = "550 5.1.1 User unknown";
         } else {
             response = "250 Accepted";
             transaction = MailTransaction {
-                recipient,
+                recipient: recipient.trim_end_matches("@shicheng.lu").to_string(),
                 ..transaction
             }
         }
