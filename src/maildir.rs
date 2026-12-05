@@ -7,7 +7,7 @@ pub async fn write_mail(mail: MailTransaction) -> Result<(), Box<dyn std::error:
     tokio::fs::create_dir_all(format!("mail/{}/new", mail.recipient)).await?;
     tokio::fs::create_dir_all(format!("mail/{}/cur", mail.recipient)).await?;
 
-    // maildir writes in 2 steps, first mail are written to tmp, then moved to new
+    // maildir writes in 2 steps, first mail are written to tmp, then moved to
     let write_path = format!("mail/{}/tmp/{}", mail.recipient, mail.id);
     tokio::fs::write(write_path.clone(), mail.data).await?;
 
