@@ -18,9 +18,9 @@ ExecStart=@CARGO@ run --release
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 
-# Let's Encrypt keys in /etc/letsencrypt are root-only; once STARTTLS is in, give the
-# user read access through a group (see README STARTTLS guide, step 7) and uncomment:
-#SupplementaryGroups=ssl-cert
+# Let's Encrypt keys in /etc/letsencrypt are root-only; install-cert.sh makes them readable
+# by the ssl-cert group, which the server joins here (no need to log in again for it)
+SupplementaryGroups=ssl-cert
 
 # restart if it crashes
 Restart=on-failure

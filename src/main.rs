@@ -14,9 +14,9 @@ async fn main_impl() -> Result<(), Box<dyn std::error::Error>> {
     println!("Listening on port 443");
 
     // TLS upgrade setup
-    // let cert_chain = CertificateDer::pem_file_iter("fullchain.pem");
-    // let key_der = PrivateKeyDer::from_pem_file("privatekey.pem");
-    // let config = ServerConfig::builder().with_no_client_auth().with_single_cert(cert_chain, key_der);
+    let cert_chain = CertificateDer::pem_file_iter("fullchain.pem");
+    let key_der = PrivateKeyDer::from_pem_file("privatekey.pem")?;
+    let config = ServerConfig::builder().with_no_client_auth().with_single_cert(cert_chain, key_der)?;
     
     // let acceptor = TlsAcceptor::from();
 

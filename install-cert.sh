@@ -1,8 +1,9 @@
 #!/bin/sh
 # Gets a Let's Encrypt certificate for the mail server using the Cloudflare DNS challenge,
-# and sets it up to auto renew (restarting sand-crab after each renewal).
+# lets the sand-crab service read it through the ssl-cert group, and sets it up to auto renew.
 # Run as your normal user (NOT with sudo):  sh install-cert.sh <mail-server-domain>
 #   e.g.  sh install-cert.sh mail.shicheng.lu
+# Safe to re-run: every step checks or overwrites what an earlier run did.
 set -eu
 
 if [ "$#" -ne 1 ]; then
@@ -20,6 +21,7 @@ fi
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # absolute path: certbot saves it for future renewals, which run from a different directory
 CREDS="$DIR/cloudflare.env"
+GROUP=ssl-cert
 
 # 1. Cloudflare API token (needs the "Edit zone DNS" permission), readable only by root
 if [ ! -f "$CREDS" ]; then
@@ -41,16 +43,45 @@ sudo chmod 600 "$CREDS"
 # 2. certbot + the Cloudflare plugin used for the DNS challenge
 sudo apt install -y certbot python3-certbot-dns-cloudflare
 
-# 3. create the certificate; certbot's timer renews it automatically, and the deploy hook
-#    is saved with this certificate so only its renewals restart sand-crab
+# 3. group that may read the certificate; sand-crab.service joins it via SupplementaryGroups.
+#    Adding your user too lets you inspect cert/ from a shell (after logging in again).
+if ! getent group "$GROUP" > /dev/null; then
+    sudo groupadd --system "$GROUP"
+fi
+sudo usermod -aG "$GROUP" "$(id -un)"
+
+# 4. create the certificate; certbot's timer renews it automatically.
+#    --keep-until-expiring: on a re-run, keep the existing certificate instead of asking.
 sudo certbot certonly \
     --dns-cloudflare \
     --dns-cloudflare-credentials "$CREDS" \
     --deploy-hook "systemctl restart sand-crab" \
+    --keep-until-expiring \
     -d "$DOMAIN"
 
+# 5. let the group read the certificate (done once; certbot gives each renewed
+#    privkeyN.pem the same group and mode as the previous key).
+#    Run inside sudo sh -c: archive/ is root-only, so your shell can't expand privkey*.pem.
+sudo sh -c "
+    # live/ and archive/ are root-only (0700) by default: let the group enter them
+    chgrp $GROUP /etc/letsencrypt/live /etc/letsencrypt/archive
+    chmod 0750 /etc/letsencrypt/live /etc/letsencrypt/archive
+    # the private keys are 0600 root by default: let the group read them
+    chgrp $GROUP /etc/letsencrypt/archive/$DOMAIN/privkey*.pem
+    chmod 0640 /etc/letsencrypt/archive/$DOMAIN/privkey*.pem
+"
+
+# 6. link ./cert -> the live certificate directory, so the server can read cert/fullchain.pem
+#    and cert/privkey.pem (the files in live/ are themselves symlinks updated on renewal)
+LINK="$DIR/cert"
+if [ -e "$LINK" ] && [ ! -L "$LINK" ]; then
+    echo "$LINK exists and is not a symlink; remove it and rerun." >&2
+    exit 1
+fi
+ln -sfn "/etc/letsencrypt/live/$DOMAIN" "$LINK"
+
 echo
-echo "Certificate files:"
-echo "  /etc/letsencrypt/live/$DOMAIN/fullchain.pem"
-echo "  /etc/letsencrypt/live/$DOMAIN/privkey.pem"
-echo "Test renewal with:  sudo certbot renew --dry-run"
+echo "Certificate files (readable by the $GROUP group):"
+echo "  $LINK/fullchain.pem -> /etc/letsencrypt/live/$DOMAIN/fullchain.pem"
+echo "  $LINK/privkey.pem   -> /etc/letsencrypt/live/$DOMAIN/privkey.pem"
+echo "Re-run 'sh install-service.sh' if sand-crab.service changed."

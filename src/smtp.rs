@@ -81,8 +81,8 @@ pub async fn handle_command(
         noop(context).await;
     } else if context.line.starts_with("VRFY") {
         vrfy(context).await;
-    } else if context.line.starts_with("STARTTLS") {
-        return starttls(context).await;
+    // } else if context.line.starts_with("STARTTLS") {
+    //     return starttls(context).await;
     } else {
         // unknown command
         write_line(context, "502 5.5.2 Command not recognized.").await;
