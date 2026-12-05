@@ -1,6 +1,7 @@
 mod mail_server;
 mod smtp;
 mod interface;
+mod maildir;
 
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -21,7 +22,7 @@ async fn main_impl() -> Result<(), Box<dyn std::error::Error>> {
     
     let acceptor = TlsAcceptor::from(Arc::from(config));
 
-    let res1 = tokio::join!(
+    tokio::join!(
         mail_server::smtp_server(listener25, acceptor)
         // interface::interface_server(listener443)
     );

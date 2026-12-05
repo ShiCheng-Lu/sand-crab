@@ -7,6 +7,9 @@ use tokio::io::BufReader;
 use tokio::net::TcpStream;
 use tokio_rustls::server::TlsStream;
 use tokio_rustls::TlsAcceptor;
+use uuid::Uuid;
+
+use crate::maildir;
 
 
 enum Connection {
@@ -113,15 +116,17 @@ pub async fn handle_command(
 }
 
 pub struct MailTransaction {
-    sender: String,
-    recipient: String,
-    data: String,
+    pub id: Uuid,
+    pub sender: String,
+    pub recipient: String,
+    pub data: String,
 }
 
 impl MailTransaction {
     // Add `pub` to expose the constructor outside the current module
     pub fn new() -> Self {
         Self {
+            id: Uuid::now_v7(),
             sender: String::new(),
             recipient: String::new(),
             data: String::new(),
@@ -246,10 +251,10 @@ pub async fn data(context: &mut SessionContext, transaction: MailTransaction) ->
     write_line(context, "250 OK: Message accepted for delivery").await;
 
     // this is the mail data, we need to save it somewhere
-    Some(MailTransaction {
+    maildir::write_mail(MailTransaction {
         data,
         ..transaction
-    });
+    }).await;
 
     // clears the transaction after a reset
     return MailTransaction::new();
